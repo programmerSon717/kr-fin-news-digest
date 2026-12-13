@@ -1682,10 +1682,11 @@ def guarantee_count(picked: list, store, since: float, until: float,
         if not rows:
             continue
         before = len(picked)
-        picked = topup(picked, rows, store, asof, want,
-                       prior=store.cstop10_recent_clusters(lo - 2 * day),
-                       ignore_cat_cap=True, min_fit=0,
-                       prior_issues=prior_issues, story_tokens=story_tokens)
+        picked = topup_day_first(
+            picked, rows, store, asof, want, since,
+            prior=store.cstop10_recent_clusters(lo - 2 * day),
+            ignore_cat_cap=True, min_fit=0,
+            prior_issues=prior_issues, story_tokens=story_tokens)
         if len(picked) > before:
             print(f"[cstop10] 하한 해제 보충({back}일 전) "
                   f"{len(picked) - before}건 → {len(picked)}건")
@@ -1728,45 +1729,88 @@ def select_for(store, asof: float, by_origin: bool = False) -> list:
         picked = topup(picked, rows, store, asof, want, prior=_prior,
                        ignore_cat_cap=True, prior_issues=_pi,
                        story_tokens=_st)
+    return fill_rest(picked, rows, store, since, until, want, asof,
+                     by_origin=by_origin, prior_issues=_pi, story_tokens=_st)
+
+
+def _origin_day(r) -> str | None:
+    """기사 원문 발행일(KST, YYYY-MM-DD). 모르면 None."""
+    v = r[K_ORIGIN] if len(r) > K_ORIGIN else None
+    ts = _ts(v)
+    if ts is None:
+        return None
+    if ts > 1e11:
+        ts /= 1000.0
+    try:
+        return datetime.fromtimestamp(ts, KST).strftime("%Y-%m-%d")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def topup_day_first(picked: list, extra: list, store, now: float, want: int,
+                    since: float, **kw) -> list:
+    """보충 후보 중 **창 시작일과 같은 날 기사부터** 쓴다.
+
+    발주자 지정(2026-12-14): 12/14 판에 12/12 00:53 기사(FDIC)가 실렸는데
+    12/13 기사 후보가 남아 있었다. "12/12 저거 13일 거로 하나 뽑아야 한다."
+    전날 보충 후보(창 시작 전 24시간)에는 창 시작일 새벽 기사와 그 전날
+    기사가 섞여 있고, topup 은 점수순이라 전날 기사가 이겼다.
+    그래서 창 시작일 기사로 먼저 채우고, 그래도 모자랄 때만 전날로 간다.
+    """
+    d0 = datetime.fromtimestamp(since, KST).strftime("%Y-%m-%d")
+    same = [r for r in extra if (_origin_day(r) or "") >= d0]
+    older = [r for r in extra if (_origin_day(r) or "") < d0]
+    if same:
+        picked = topup(picked, same, store, now, want, **kw)
+    if len(picked) < want and older:
+        picked = topup(picked, older, store, now, want, **kw)
+    return picked
+
+
+def fill_rest(picked: list, rows: list, store, since: float, until: float,
+              want: int, asof: float, by_origin: bool = False,
+              prior_issues=None, story_tokens=None) -> list:
+    """1차 선정 뒤 남은 자리를 채운다. select_for() 와 run() 이 **같이 쓴다.**
+
+    순서(2026-12-14 발주자 지정 반영):
+      1) 창 안에서 상한을 풀어 채운다 — 그날 기사가 남아 있으면 그게 먼저다.
+         예전엔 전날 보충이 먼저라, 12/14 판에서 창 안 12/13 기사(보험연구원·
+         하나증권)를 두고 12/12 기사 2건이 실렸다.
+      2) 전날 보충 — 창 시작일 새벽 기사부터, 그다음 전날 기사.
+         '이어지는 사건' 검사도 건다(빠져 있어 스테이블코인 후속이 창 안에선
+         걸러지고 12/12 FDIC 스테이블코인 기사는 통과했다).
+      3) guarantee_count — 점수 하한만 풀어 10건을 맞춘다.
+    """
     day = 24 * 3600
-    back = 0
-    while len(picked) < want and back < settings.cs_top10_fill_days:
-        back += 1
-        lo, hi = since - day * back, since - day * (back - 1)
-        extra = store.cstop10_candidates(lo, hi, settings.discard_threshold,
-                                         by_origin=by_origin)
-        # 기사 발행일 하한은 여기서도 건다 — 빠져 있어 10/1 기사가
-        # 10/6 판에 들어왔다(2026-10-05 감사).
-        # **하한은 창 기준으로 고정한다.** lo 기준으로 다시 계산했더니
-        # 뒤로 갈수록 느슨해져, 창 안 10/3 기사는 버리면서 보충으로 10/1
-        # 기사를 끌어오는 역전이 났다(2026-10-05 발주자 지적).
-        extra = drop_stale(extra, origin_floor_day(since))
-        if not extra:
-            continue
-        prior = store.cstop10_recent_clusters(lo - 2 * day)
-        picked = topup(picked, extra, store, asof, want, prior=prior)
-    # run() 과 같은 최후 보충. 초안과 실발행이 어긋나면 미리 검증한 의미가 없다.
-    while len(picked) < want and back < settings.cs_top10_max_fill_days:
-        back += 1
-        lo, hi = since - day * back, since - day * (back - 1)
-        extra = store.cstop10_candidates(lo, hi, settings.discard_threshold,
-                                         by_origin=by_origin)
-        # **하한은 창 기준으로 고정한다.** lo 기준으로 다시 계산했더니
-        # 뒤로 갈수록 느슨해져, 창 안 10/3 기사는 버리면서 보충으로 10/1
-        # 기사를 끌어오는 역전이 났다(2026-10-05 발주자 지적).
-        extra = drop_stale(extra, origin_floor_day(since))
-        if not extra:
-            continue
-        prior = store.cstop10_recent_clusters(lo - 2 * day)
-        picked = topup(picked, extra, store, asof, want, prior=prior)
-    # 창 밖으로 나가지 않는 대신, 창 안에서 상한을 풀어 마저 채운다.
     picked = fill_in_window(picked, rows, store, want,
                             prior=store.cstop10_recent_clusters(
                                 since - 2 * day), since=since,
-                            prior_issues=_pi, story_tokens=_st)
-    # 마지막 보증 — 점수 하한만 풀어 10건을 맞춘다.
+                            prior_issues=prior_issues,
+                            story_tokens=story_tokens)
+    limit = max(settings.cs_top10_fill_days, settings.cs_top10_max_fill_days)
+    back = 0
+    while len(picked) < want and back < limit:
+        back += 1
+        lo, hi = since - day * back, since - day * (back - 1)
+        extra = store.cstop10_candidates(lo, hi, settings.discard_threshold,
+                                         by_origin=by_origin)
+        # **하한은 창 기준으로 고정한다.** lo 기준으로 다시 계산했더니
+        # 뒤로 갈수록 느슨해져, 창 안 10/3 기사는 버리면서 보충으로 10/1
+        # 기사를 끌어오는 역전이 났다(2026-10-05 발주자 지적).
+        extra = drop_stale(extra, origin_floor_day(since))
+        if not extra:
+            continue
+        before = len(picked)
+        picked = topup_day_first(
+            picked, extra, store, asof, want, since,
+            prior=store.cstop10_recent_clusters(lo - 2 * day),
+            prior_issues=prior_issues, story_tokens=story_tokens)
+        if len(picked) > before:
+            print(f"[cstop10] {back}일 전 보충 {len(picked) - before}건 "
+                  f"(총 {len(picked)}건)")
     picked = guarantee_count(picked, store, since, until, want, asof,
-                             prior_issues=_pi, story_tokens=_st)
+                             prior_issues=prior_issues,
+                             story_tokens=story_tokens)
     return picked
 
 
@@ -1976,6 +2020,20 @@ async def build_draft(store, asof: float, dry_run: bool = False,
     prev = store.get_top10_draft(pub) if draft_is_valid(pub, store) else None
     n = len(picked)
     avg = (q - n * 1000) if n else 0
+    # **창 시작일보다 이른 기사 수를 품질보다 먼저 본다**(2026-12-14 발주자
+    # 지정). 12/14 초안에 12/12 기사가 든 채 굳으면, 같은 날 기사로 바꾼
+    # 재생성이 품질 소수점 차이로 기각될 수 있다.
+    since = window(asof)[0]
+    d0 = datetime.fromtimestamp(since, KST).strftime("%Y-%m-%d")
+    new_old = sum(1 for _, r in picked if (_origin_day(r) or d0) < d0)
+    prev_old = 0
+    if prev and prev[0]:
+        prev_old = sum(1 for r in (store.rows_by_keys(list(prev[0])) or [])
+                       if r and (_origin_day(r) or d0) < d0)
+    if prev and new_old < prev_old and n >= int(prev[1] // 1000):
+        print(f"[draft] {pub} 전날 기사 {prev_old}건 → {new_old}건 — 품질과 "
+              f"무관하게 갈아치운다")
+        prev = None
     if prev and prev[1] >= q:
         pn = int(prev[1] // 1000)
         print(f"[draft] {pub} 유지 — 기존 {pn}건(품질 {prev[1]:.1f})이 "
@@ -2236,58 +2294,13 @@ async def run(client, store, dry_run: bool | None = None,
         picked = topup(picked, rows, store, asof or datetime.now(KST).timestamp(),
                        want, prior=_prior, ignore_cat_cap=True)
 
-    day = 24 * 3600
-    back = 0
-    while len(picked) < want and back < settings.cs_top10_fill_days:
-        back += 1
-        lo, hi = since - day * back, since - day * (back - 1)
-        extra = store.cstop10_candidates(lo, hi, settings.discard_threshold,
-                                         by_origin=by_origin)
-        if not extra:
-            continue
-        print(f"[cstop10] {len(picked)}건 — {back}일 전 기사 {len(extra)}건에서 보충한다")
-        # 보충 대상도 '이미 나간 사건' 검사를 받아야 한다. 기준 시점은
-        # **그 기사들이 속한 날의 시작** 이다 — 그보다 전에 나간 것만 기발행이다.
-        prior = store.cstop10_recent_clusters(lo - 7 * 24 * 3600)
-        picked = topup(picked, extra, store,
-                       asof or datetime.now(KST).timestamp(), want, prior=prior)
-
-    # ── 최후 보충 ──────────────────────────────────────────────
-    # 여기까지 와서도 모자라면 **더 거슬러 간다.** "무조건 10건" 이 수칙이고,
-    # 2건짜리 Top10 을 내는 것이 오래된 기사를 한둘 섞는 것보다 나쁘다
-    # (2026-10-05 발주자 지정, 10/6 발행분이 2건에서 막힌 뒤 추가).
-    # 기준은 그대로 간다 — topup 안의 같은 사건 접기·기게재 제외·범주 상한·
-    # 유료 차단·본문 확보 검사가 전부 그대로 걸린다.
-    while len(picked) < want and back < settings.cs_top10_max_fill_days:
-        back += 1
-        lo, hi = since - day * back, since - day * (back - 1)
-        extra = store.cstop10_candidates(lo, hi, settings.discard_threshold,
-                                         by_origin=by_origin)
-        # **하한은 창 기준으로 고정한다.** lo 기준으로 다시 계산했더니
-        # 뒤로 갈수록 느슨해져, 창 안 10/3 기사는 버리면서 보충으로 10/1
-        # 기사를 끌어오는 역전이 났다(2026-10-05 발주자 지적).
-        extra = drop_stale(extra, origin_floor_day(since))
-        if not extra:
-            continue
-        prior = store.cstop10_recent_clusters(lo - 2 * day)
-        before = len(picked)
-        picked = topup(picked, extra, store,
-                       asof or datetime.now(KST).timestamp(), want, prior=prior)
-        if len(picked) > before:
-            print(f"[cstop10] 최후 보충 — {back}일 전에서 {len(picked) - before}건 "
-                  f"(총 {len(picked)}건)")
-
-    # 창 밖으로 나가지 않는 대신, 창 안에서 상한을 풀어 마저 채운다.
-    picked = fill_in_window(
-        picked, rows, store, want,
-        prior=store.cstop10_recent_clusters(since - 2 * 24 * 3600),
-        since=since, prior_issues=prior_issue_themes(store, since),
-        story_tokens=running_story_tokens(store, since))
-    picked = guarantee_count(
-        picked, store, since, until, want,
-        asof or datetime.now(KST).timestamp(),
-        prior_issues=prior_issue_themes(store, since),
-        story_tokens=running_story_tokens(store, since))
+    # 보충 순서는 select_for() 와 **같은 함수**로 간다 — 초안과 실발행이
+    # 어긋나면 미리 검증한 의미가 없다(2026-10-05 감사, 2026-12-14 통합).
+    picked = fill_rest(picked, rows, store, since, until, want,
+                       asof or datetime.now(KST).timestamp(),
+                       by_origin=by_origin,
+                       prior_issues=prior_issue_themes(store, since),
+                       story_tokens=running_story_tokens(store, since))
 
     if len(picked) < want:
         print(f"[cstop10] ⚠️ 경고 — {settings.cs_top10_max_fill_days}일 전까지 "
