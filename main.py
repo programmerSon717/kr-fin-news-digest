@@ -1059,7 +1059,8 @@ async def main():
             # (2026-10-05 발주자 지정). 안 넘기면 DB 에만 저장된다.
             await cstop10.build_draft(store, _target,
                                       dry_run=bool(dry_run or settings.dry_run),
-                                      client=client)
+                                      client=client,
+                                      upload="--upload" in sys.argv)
             return
 
         if "--cstop10" in sys.argv:

@@ -1865,7 +1865,7 @@ async def clear_draft_posts(client, store, pub: str) -> int:
 
 
 async def post_draft(client, store, pub: str, picked: list,
-                     asof: float) -> int:
+                     asof: float, upload: bool = False) -> int:
     """초안을 두 탭에 올린다. 앞서 올린 초안은 먼저 지운다."""
     import asyncio          # 모듈 최상단에 없다 — run() 도 함수 안에서 임포트한다
     import publisher
@@ -1920,6 +1920,22 @@ async def post_draft(client, store, pub: str, picked: list,
                     ids.append(("cs_top10_links", mid))
             except Exception as exc:                        # noqa: BLE001
                 print(f"[draft] 링크 실패 — {exc}")
+            await asyncio.sleep(0.6)
+
+    # ⬆️ 업로드용 탭 — **수동 실행(--upload)일 때만.** 평소 초안은 이 탭에
+    # 올리지 않는다(단톡 복붙용이라 06:50 확정본만 간다). 발주자 지정
+    # (2026-12-14): "04시 거 일단 임의로 지금 업로드용 거로 바꿔."
+    # ids 에 같이 적어 두므로 다음 초안 교체·06:50 실발행 직전에 함께 지워진다.
+    up_thread = topics.thread_id_for("cs_top10_upload") if upload else None
+    if up_thread:
+        for text, url in render_upload(picked, until, store):
+            try:
+                mid = await publisher.send_raw(client, text, up_thread,
+                                               preview_url=url or None)
+                if mid:
+                    ids.append(("cs_top10_upload", mid))
+            except Exception as exc:                        # noqa: BLE001
+                print(f"[draft] 업로드용 실패 — {exc}")
             await asyncio.sleep(0.6)
 
     _save_draft_msg_ids(store, pub, ids)
@@ -1998,7 +2014,7 @@ def health_check(store, hours: int = 48) -> dict:
 
 
 async def build_draft(store, asof: float, dry_run: bool = False,
-                      client=None) -> dict:
+                      client=None, upload: bool = False) -> dict:
     """다음 발행분 초안을 만들고, **기존 초안보다 나을 때만** 갈아치운다.
 
     2026-10-05 사용자 지정: 전날 18:00·22:00·당일 04:00 에 세 번 만들고,
@@ -2038,6 +2054,11 @@ async def build_draft(store, asof: float, dry_run: bool = False,
         pn = int(prev[1] // 1000)
         print(f"[draft] {pub} 유지 — 기존 {pn}건(품질 {prev[1]:.1f})이 "
               f"이번 {n}건(품질 {q:.1f})보다 낫거나 같다")
+        if upload and client is not None and not dry_run:
+            # 수동 실행(--upload)은 유지하더라도 업로드용 탭까지 다시 올린다.
+            _rows = [r for r in (store.rows_by_keys(list(prev[0])) or []) if r]
+            await post_draft(client, store, pub, [(0, r) for r in _rows], asof,
+                             upload=True)
         return {"replaced": False, "count": pn, "quality": prev[1]}
     if not dry_run:
         store.save_top10_draft(pub, [r[K_KEY] for _, r in picked], q, _t.time())
@@ -2048,7 +2069,7 @@ async def build_draft(store, asof: float, dry_run: bool = False,
     # **초안을 탭에 올린다.** 앞서 올린 초안은 post_draft 가 먼저 지운다.
     if client is not None and not dry_run:
         try:
-            await post_draft(client, store, pub, picked, asof)
+            await post_draft(client, store, pub, picked, asof, upload=upload)
         except Exception:                                   # noqa: BLE001
             # **사유를 통째로 남긴다.** 한 줄만 찍었더니 asyncio 임포트
             # 누락(NameError)이 조용히 묻혀, 초안이 왜 안 올라가는지

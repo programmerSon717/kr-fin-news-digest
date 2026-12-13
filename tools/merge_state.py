@@ -62,6 +62,25 @@ def main():
             print(f"[merge_state] {t}: +{after - before}")
             added += after - before
 
+    # **top10_draft 는 더 나중에 만든 쪽이 이긴다.** INSERT OR IGNORE 는
+    # 로컬이 이겨서, 상시 루프가 저장할 때 cstop10.yml(cron·수동)이 만든 새
+    # 초안을 루프가 들고 있던 옛 초안으로 되돌렸다(2026-12-14 발견).
+    # 그 초안의 게시 메시지 목록(setting draft_msgs:<날짜>)도 같이 따라간다 —
+    # 안 그러면 새 초안 메시지가 06:50 에 지워지지 않고 남는다.
+    newer = [x[0] for x in c.execute(
+        "SELECT rd.publish_date FROM r.top10_draft rd"
+        "  JOIN main.top10_draft md ON md.publish_date = rd.publish_date"
+        " WHERE COALESCE(rd.built_at, 0) > COALESCE(md.built_at, 0)")]
+    for pd in newer:
+        c.execute("INSERT OR REPLACE INTO main.top10_draft"
+                  " SELECT * FROM r.top10_draft WHERE publish_date = ?", (pd,))
+        c.execute("INSERT OR REPLACE INTO main.setting (k, v)"
+                  " SELECT k, v FROM r.setting WHERE k = ?",
+                  (f"draft_msgs:{pd}",))
+    if newer:
+        print(f"[merge_state] top10_draft: 원격이 더 새 초안 {len(newer)}건 채택 "
+              f"({', '.join(newer)})")
+
     # published 의 빈 칸은 원격 값으로 채운다 (로컬에서 쓴 값은 보존)
     filled = 0
     for col in [x for x in cols(c, "published")
