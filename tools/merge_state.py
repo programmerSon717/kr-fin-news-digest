@@ -81,6 +81,41 @@ def main():
         print(f"[merge_state] top10_draft: 원격이 더 새 초안 {len(newer)}건 채택 "
               f"({', '.join(newer)})")
 
+    # **초안 메시지 목록(draft_msgs:<날짜>)은 더 나중에 쓴 쪽이 이긴다.**
+    # 초안 내용이 '유지'여도 다시 게시하면 목록만 바뀐다. 로컬 우선이면
+    # 루프가 옛 목록으로 되돌려, 새로 올린 초안 메시지가 06:50 에 안 지워진다.
+    # 기준: draft_msgs_ts:<날짜>. 양쪽 다 없으면(도입 전) 메시지 id 가 큰 쪽 —
+    # 텔레그램 message_id 는 늘기만 한다.
+    def _maxid(v):
+        ids = [p.rsplit(":", 1)[-1] for p in (v or "").split(",") if ":" in p]
+        return max([int(x) for x in ids if x.isdigit()] or [-1])
+    switched = []
+    for k, rv in c.execute("SELECT k, v FROM r.setting"
+                           " WHERE k LIKE 'draft_msgs:%'").fetchall():
+        pub = k.split(":", 1)[1]
+        lv = (c.execute("SELECT v FROM main.setting WHERE k=?", (k,))
+              .fetchone() or [None])[0]
+        if lv == rv:
+            continue
+        def _ts(db):
+            row = c.execute(f"SELECT v FROM {db}.setting WHERE k=?",
+                            (f"draft_msgs_ts:{pub}",)).fetchone()
+            try:
+                return float(row[0]) if row else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+        rts, lts = _ts("r"), _ts("main")
+        take = rts > lts if (rts or lts) else _maxid(rv) > _maxid(lv)
+        if take:
+            c.execute("INSERT OR REPLACE INTO main.setting (k, v) VALUES (?, ?)",
+                      (k, rv))
+            if rts:
+                c.execute("INSERT OR REPLACE INTO main.setting (k, v)"
+                          " VALUES (?, ?)", (f"draft_msgs_ts:{pub}", str(rts)))
+            switched.append(pub)
+    if switched:
+        print(f"[merge_state] draft_msgs: 원격이 더 새 목록 채택 ({', '.join(switched)})")
+
     # published 의 빈 칸은 원격 값으로 채운다 (로컬에서 쓴 값은 보존)
     filled = 0
     for col in [x for x in cols(c, "published")

@@ -1841,8 +1841,13 @@ def _draft_msg_ids(store, pub: str) -> list:
 
 
 def _save_draft_msg_ids(store, pub: str, ids: list) -> None:
+    import time as _t
     store.put_setting(f"{_DRAFT_MSG_KEY}:{pub}",
                       ",".join(f"{t}:{m}" for t, m in ids))
+    # 언제 쓴 목록인지 남긴다 — tools/merge_state.py 가 더 나중 것을 고른다.
+    # 상시 루프와 cstop10.yml 이 따로 게시하면 서로의 목록을 덮어써, 지워야 할
+    # 초안 메시지가 06:50 뒤에도 남을 수 있었다(2026-12-15).
+    store.put_setting(f"{_DRAFT_MSG_KEY}_ts:{pub}", f"{_t.time():.3f}")
 
 
 async def clear_draft_posts(client, store, pub: str) -> int:
