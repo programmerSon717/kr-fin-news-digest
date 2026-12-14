@@ -1060,7 +1060,8 @@ async def main():
             await cstop10.build_draft(store, _target,
                                       dry_run=bool(dry_run or settings.dry_run),
                                       client=client,
-                                      upload="--upload" in sys.argv)
+                                      # 업로드용 탭도 늘 같이 올린다(2026-12-15).
+                                      upload=True)
             return
 
         if "--cstop10" in sys.argv:

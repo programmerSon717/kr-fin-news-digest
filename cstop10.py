@@ -1865,7 +1865,7 @@ async def clear_draft_posts(client, store, pub: str) -> int:
 
 
 async def post_draft(client, store, pub: str, picked: list,
-                     asof: float, upload: bool = False) -> int:
+                     asof: float, upload: bool = True) -> int:
     """초안을 두 탭에 올린다. 앞서 올린 초안은 먼저 지운다."""
     import asyncio          # 모듈 최상단에 없다 — run() 도 함수 안에서 임포트한다
     import publisher
@@ -1922,9 +1922,9 @@ async def post_draft(client, store, pub: str, picked: list,
                 print(f"[draft] 링크 실패 — {exc}")
             await asyncio.sleep(0.6)
 
-    # ⬆️ 업로드용 탭 — **수동 실행(--upload)일 때만.** 평소 초안은 이 탭에
-    # 올리지 않는다(단톡 복붙용이라 06:50 확정본만 간다). 발주자 지정
-    # (2026-12-14): "04시 거 일단 임의로 지금 업로드용 거로 바꿔."
+    # ⬆️ 업로드용 탭 — **링크용과 같은 시각에 같이 올리고 같이 갈아끼운다.**
+    # 발주자 지정(2026-12-15): "앞으로 업로드용도 링크용에서 띄우는 거 같은
+    # 시각에 이행해줘. 업데이트도 하고." 예전엔 06:50 확정본만 이 탭에 갔다.
     # ids 에 같이 적어 두므로 다음 초안 교체·06:50 실발행 직전에 함께 지워진다.
     up_thread = topics.thread_id_for("cs_top10_upload") if upload else None
     if up_thread:
@@ -2014,7 +2014,7 @@ def health_check(store, hours: int = 48) -> dict:
 
 
 async def build_draft(store, asof: float, dry_run: bool = False,
-                      client=None, upload: bool = False) -> dict:
+                      client=None, upload: bool = True) -> dict:
     """다음 발행분 초안을 만들고, **기존 초안보다 나을 때만** 갈아치운다.
 
     2026-10-05 사용자 지정: 전날 18:00·22:00·당일 04:00 에 세 번 만들고,
@@ -2054,8 +2054,10 @@ async def build_draft(store, asof: float, dry_run: bool = False,
         pn = int(prev[1] // 1000)
         print(f"[draft] {pub} 유지 — 기존 {pn}건(품질 {prev[1]:.1f})이 "
               f"이번 {n}건(품질 {q:.1f})보다 낫거나 같다")
-        if upload and client is not None and not dry_run:
-            # 수동 실행(--upload)은 유지하더라도 업로드용 탭까지 다시 올린다.
+        _has_up = any(t == "cs_top10_upload" for t, _ in _draft_msg_ids(store, pub))
+        if upload and not _has_up and client is not None and not dry_run:
+            # 초안은 유지하더라도 업로드용 탭에 아직 안 올라가 있으면 다시 올린다
+            # (업로드용 동시 게시 도입 전에 올라간 초안 — 2026-12-15).
             _rows = [r for r in (store.rows_by_keys(list(prev[0])) or []) if r]
             await post_draft(client, store, pub, [(0, r) for r in _rows], asof,
                              upload=True)
