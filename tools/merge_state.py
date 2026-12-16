@@ -127,7 +127,26 @@ def main():
             f' (SELECT 1 FROM r.published r2 WHERE r2.key = main.published.key'
             f'  AND r2."{col}" IS NOT NULL)').rowcount
     c.commit()
+    c.execute("DETACH r")
     os.unlink(remote)
+
+    # 100MB 넘으면 GitHub 이 push 거부함 (2026-12-15~ 상태 저장 전부 실패, 104.9MB)
+    # published 는 안 건드림. 판정/수집 흔적만 30일 지난 거 정리
+    cut = __import__("time").time() - 30 * 86400
+    gone = 0
+    for sql in ("DELETE FROM judgment WHERE ts < ?",
+                "DELETE FROM seen WHERE published_at < ?",
+                "DELETE FROM seen_urls WHERE first_seen < ?",
+                "DELETE FROM resolved_url WHERE ts < ?"):
+        try:
+            gone += c.execute(sql, (cut,)).rowcount
+        except sqlite3.Error:
+            pass
+    c.commit()
+    if gone:
+        c.execute("VACUUM")
+        print(f"[merge_state] 30일 지난 기록 {gone}건 정리, "
+              f"{os.path.getsize(DB) / 1048576:.1f}MB")
     print(f"[merge_state] 병합 완료 — 행 {added}건 추가, 빈 칸 {filled}개 보충")
 
 
